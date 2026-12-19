@@ -1250,7 +1250,59 @@ final class YoutubeiResponses {
         return promo.toByteArray();
     }
 
-    static byte[] inbox() {
+    private static VideoListProto.ItemSectionRenderer notificationSection(
+            List<InnertubeEndpoint.Notification> notifications, String emptyMessage) {
+        VideoListProto.ItemSectionRenderer section = new VideoListProto.ItemSectionRenderer();
+        for (InnertubeEndpoint.Notification notification : notifications) {
+            com.viitube.proxy.proto.ProtoWriter item = new com.viitube.proxy.proto.ProtoWriter();
+            if (!notification.avatar.isEmpty())
+                item.writeMessage(1, browseThumbnails(notification.avatar, 88, 88));
+            String thumbnail = notification.thumbnail;
+            if (thumbnail.isEmpty() && !notification.videoId.isEmpty())
+                thumbnail = hqThumbnail(notification.videoId);
+            if (!thumbnail.isEmpty()) item.writeMessage(2, browseThumbnails(thumbnail, 480, 270));
+            item.writeMessage(4, browseRuns(notification.message));
+            item.writeMessage(5, browseRuns(notification.time));
+            NotificationCommentPage commentPage = new NotificationCommentPage(
+                    notification.videoId, notification.postParams, notification.commentId);
+            if (commentPage.valid()) {
+                com.viitube.proxy.proto.ProtoWriter command = new com.viitube.proxy.proto.ProtoWriter();
+                command.writeString(1, commentPage.browseId());
+                command.writeBytes(3, formattedBytes(tr("Comments")));
+                item.writeBytes(6, rawField(141942083, command.toByteArray()));
+            } else if (!notification.videoId.isEmpty()) {
+                item.writeMessage(6, new VideoListProto.NavigationData().setNavProperties(
+                        new VideoListProto.NavigationData.NavData().setNavId(notification.videoId)));
+            } else if (!notification.browseId.isEmpty()) {
+                item.writeMessage(6, browseNavigation(notification.browseId, null, null));
+            }
+            if (!notification.key.isEmpty()) item.writeString(19, notification.key);
+            item.writeInt32(28, notification.unread && !notification.key.isEmpty() ? 0 : 1);
+            String action = NotificationActions.remember(notification.key);
+            if (!action.isEmpty()) item.writeBytes(11, notificationMenu(action));
+            section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
+                    .setNotification(item.toByteArray()));
+        }
+        if (notifications.isEmpty()) {
+            section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
+                    .addAccountLink(browseLink(tr(emptyMessage), ICON_PIVOT_INBOX, null)));
+        }
+        return section;
+    }
+
+    private static byte[] notificationMenu(String action) {
+        com.viitube.proxy.proto.ProtoWriter commands = new com.viitube.proxy.proto.ProtoWriter();
+        commands.writeBytes(1, rawField(PERFORM_COMMENT_ACTION, stringField(1, action)));
+        commands.writeBytes(1, rawField(77297742, new byte[0]));
+        com.viitube.proxy.proto.ProtoWriter hide = new com.viitube.proxy.proto.ProtoWriter();
+        hide.writeBytes(1, formattedBytes(tr("Hide")));
+        hide.writeBytes(3, rawField(174116574, commands.toByteArray()));
+        com.viitube.proxy.proto.ProtoWriter menu = new com.viitube.proxy.proto.ProtoWriter();
+        menu.writeBytes(1, rawField(66441108, hide.toByteArray()));
+        return rawField(66439850, menu.toByteArray());
+    }
+
+    static byte[] inbox(List<InnertubeEndpoint.Notification> items, String emptyMessage) {
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer tabs =
                 new VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer();
         com.viitube.proxy.proto.ProtoWriter learnMore = new com.viitube.proxy.proto.ProtoWriter();
@@ -1263,14 +1315,19 @@ final class YoutubeiResponses {
                                 .setAction(rawField(65153809, learnMore.toByteArray()))))
                 .addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
                         .setBackgroundPromo(inboxPromo()));
-        VideoListProto.ItemSectionRenderer notifications = new VideoListProto.ItemSectionRenderer()
-                .addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
-                        .addAccountLink(browseLink(tr("Notifications are not available here."),
-                                ICON_PIVOT_INBOX, null)));
+        VideoListProto.ItemSectionRenderer notifications = notificationSection(items, emptyMessage);
         tabs.addTab(tab("Messages", tr("Messages"), true, 0, tabContent().addSection(messages)));
         tabs.addTab(tab("Notifications", tr("Notifications"), false, 0,
                 tabContent().addSection(notifications)));
         return finishBrowse(browseRoot(), tabs, textHeader(tr("Inbox")));
+    }
+
+    static byte[] notificationList(List<InnertubeEndpoint.Notification> items, String emptyMessage) {
+        VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer tabs =
+                new VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer().addTab(
+                        tab("FEnotifications_inbox", tr("Notifications"), true, 0,
+                                tabContent().addSection(notificationSection(items, emptyMessage))));
+        return finishBrowse(browseRoot(), tabs, textHeader(tr("Notifications")));
     }
 
     /** FEaccount. Signing in is not supported. */
@@ -3090,6 +3147,32 @@ final class YoutubeiResponses {
         return rawField(9, rawField(58173949, rawField(1, rawField(58174010, tab.toByteArray()))));
     }
 
+    static byte[] highlightedCommentPage(InnertubeEndpoint.Comment comment, String title, long now) {
+        com.viitube.proxy.proto.ProtoWriter list = new com.viitube.proxy.proto.ProtoWriter();
+        if (title != null && !title.trim().isEmpty()) {
+            String shortened = title.trim();
+            if (shortened.length() > 120) shortened = shortened.substring(0, 120) + "...";
+            com.viitube.proxy.proto.ProtoWriter context = new com.viitube.proxy.proto.ProtoWriter();
+            context.writeMessage(5, new com.viitube.proxy.proto.SortMenuProto.TitleHeader(
+                    tr("Comments on") + " \"" + shortened + "\""));
+            list.writeBytes(1, rawField(50195462, context.toByteArray()));
+        }
+        com.viitube.proxy.proto.ProtoWriter section = new com.viitube.proxy.proto.ProtoWriter();
+        section.writeMessage(5, new com.viitube.proxy.proto.SortMenuProto.TitleHeader(tr("Highlighted comment")));
+        section.writeBytes(1, rawField(62285833, commentThread(comment, now).toByteArray()));
+        list.writeBytes(1, rawField(50195462, section.toByteArray()));
+        com.viitube.proxy.proto.ProtoWriter tab = new com.viitube.proxy.proto.ProtoWriter();
+        tab.writeInt32(3, 1);
+        tab.writeBytes(4, rawField(49399797, list.toByteArray()));
+        return rawField(9, rawField(58173949, rawField(1, rawField(58174010, tab.toByteArray()))));
+    }
+
+    static byte[] highlightedCommentUnavailable() {
+        List<VideoListProto.AccountTabLink> links = new java.util.ArrayList<VideoListProto.AccountTabLink>();
+        links.add(browseLink(tr("Couldn't load this comment."), ICON_PIVOT_INBOX, null));
+        return linkPage("VTP_NOTIFICATION_COMMENT_ERROR", tr("Comments"), links);
+    }
+
     /** The token the app sends back to ask for the comments of a video. */
     private static AndroidFullNextProto.NextRequest commentRequest(String token) {
         return new AndroidFullNextProto.NextRequest().addContinuation(
@@ -3621,7 +3704,7 @@ final class YoutubeiResponses {
                 .addItems(pivotItem("FEwhat_to_watch", "Home", ICON_PIVOT_HOME))
                 .addItems(pivotItem("FEtrending", "Trending", ICON_PIVOT_TRENDING))
                 .addItems(pivotItem("FEsubscriptions", "Subscriptions", ICON_PIVOT_SUBSCRIPTIONS));
-        if (clientMajorVersion >= 14) {
+        if (clientMajorVersion >= 14 && YouTubeAuth.signedIn()) {
             bar.addItems(pivotItem("FEproxy_inbox", tr("Inbox"), ICON_PIVOT_INBOX));
         }
         return bar.addItems(pivotItem("FElibrary", "Library", ICON_PIVOT_LIBRARY));

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the decorative Inbox and bottom-bar navigation without Gradle."""
+"""Check Inbox notifications and bottom-bar navigation without Gradle."""
 
 from pathlib import Path
 import subprocess
@@ -18,12 +18,39 @@ def extract(signature):
 
 java = """
 import com.viitube.proxy.proto.*;
+import java.util.*;
+class YouTubeAuth {
+    static boolean signedIn = true;
+    static boolean signedIn() { return signedIn; }
+}
+class InnertubeEndpoint {
+    static class Notification {
+        String id = "", message = "", time = "", avatar = "", thumbnail = "";
+        String videoId = "", browseId = "", postParams = "", commentId = "";
+        String key = "";
+        boolean unread;
+    }
+}
+class NotificationCommentPage {
+    final String video, post, comment;
+    NotificationCommentPage(String video, String post, String comment) {
+        this.video = video; this.post = post; this.comment = comment;
+    }
+    boolean valid() { return !comment.isEmpty() && (!video.isEmpty() || !post.isEmpty()); }
+    String browseId() { return "comment-page"; }
+}
+class NotificationActions {
+    static String remember(String key) { return key.isEmpty() ? "" : "action"; }
+}
 class InboxCheck {
     static final int ICON_PIVOT_HOME = 406, ICON_PIVOT_TRENDING = 407,
         ICON_PIVOT_SUBSCRIPTIONS = 408, ICON_PIVOT_INBOX = 534, ICON_PIVOT_LIBRARY = 410;
     static String tr(String s) { return s; }
+    static final int PERFORM_COMMENT_ACTION = 65929205;
+    static String hqThumbnail(String id) { return "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"; }
 """ + "\n".join(extract(s) for s in (
     "    private static VideoListProto.TextRuns browseRuns(String text) {",
+    "    private static VideoListProto.Thumbnails browseThumbnails(",
     "    private static VideoListProto.BrowseNavigation browseNavigation(",
     "    private static VideoListProto.Root browseRoot() {",
     "    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs tab(",
@@ -34,8 +61,11 @@ class InboxCheck {
     "    private static VideoListProto.Root.HeaderRender textHeader(",
     "    private static VideoListProto.AccountTabLink browseLink(",
     "    private static byte[] inboxPromo() {",
-    "    static byte[] inbox() {",
+    "    private static VideoListProto.ItemSectionRenderer notificationSection(",
+    "    private static byte[] notificationMenu(",
+    "    static byte[] inbox(",
     "    private static byte[] rawField(",
+    "    private static byte[] stringField(",
     "    private static byte[] formattedBytes(",
     "    private static byte[] iconBytes(",
     "    static AndroidGuideProto.BrowseNavigation guideNavigation(",
@@ -61,6 +91,9 @@ class InboxCheck {
     public static void main(String[] args) throws Exception {
         AndroidGuideProto.Root.Items.PivotBarRenderer old = pivotBar(12);
         check(old.getItemsCount() == 4, "older bottom bar");
+        YouTubeAuth.signedIn = false;
+        check(pivotBar(14).getItemsCount() == 4, "signed-out bottom bar");
+        YouTubeAuth.signedIn = true;
         AndroidGuideProto.Root.Items.PivotBarRenderer bar =
                 AndroidGuideProto.Root.Items.PivotBarRenderer.parseFrom(pivotBar(14).toByteArray());
         check(bar.getItemsCount() == 5, "new bottom bar");
@@ -69,7 +102,11 @@ class InboxCheck {
         check(entry.getNavigation(0).getData(0).getBrowseId().equals("FEproxy_inbox"), "inbox route");
         check(entry.getTitle(0).getRun(0).getText().equals("Inbox"), "inbox title");
         check(entry.getIcon(0).getIconType() == 534, "envelope icon");
-        VideoListProto.Root page = VideoListProto.Root.parseFrom(inbox());
+        InnertubeEndpoint.Notification item = new InnertubeEndpoint.Notification();
+        item.id = "id"; item.message = "New video"; item.time = "1 hour ago";
+        item.avatar = "avatar"; item.thumbnail = "thumbnail"; item.videoId = "abcdefghijk";
+        item.key = item.id; item.unread = true;
+        VideoListProto.Root page = VideoListProto.Root.parseFrom(inbox(Arrays.asList(item), "No notifications."));
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer tabs =
                 page.getContents(0).getBrowseData(0);
         check(tabs.getTabCount() == 2, "two tabs");
@@ -95,7 +132,7 @@ class InboxCheck {
         ProtoReader icon = field(promo, 3);
         check(icon.readTag() == 8 && icon.readInt32() == 188, "native empty Inbox illustration");
         check(!promo.hasMore(), "no buttons below illustration");
-        byte[] response = inbox();
+        byte[] response = inbox(Arrays.asList(item), "No notifications.");
         ProtoReader raw = new ProtoReader(response, 0, response.length);
         for (int n : new int[]{9, 58173949, 1, 58174010, 4, 49399797, 1, 50195462})
             raw = field(raw, n);
@@ -106,11 +143,53 @@ class InboxCheck {
         String encoded = new String(response, java.nio.charset.StandardCharsets.ISO_8859_1);
         check(!encoded.contains("New group"), "no new group");
         check(!encoded.contains("Messages are no longer available."), "no old caption");
-        VideoListProto.AccountTabLink row = tabs.getTab(1).getTabRender(0).getContentsEntry(0)
-                .getContentArray(0).getC(0).getSection(0).getIcsContent(0).getAccountLink(0);
-        check(row.getText(0).getRun(0).getText().equals("Notifications are not available here."),
-                "notifications placeholder");
-        check(!row.hasNavigation(), "notifications placeholder is not clickable");
+        byte[] row = tabs.getTab(1).getTabRender(0).getContentsEntry(0)
+                .getContentArray(0).getC(0).getSection(0).getIcsContent(0).toByteArray();
+        ProtoReader nativeRow = field(new ProtoReader(row, 0, row.length), 65099882);
+        check(field(field(nativeRow, 1), 1).readTag() == 10, "avatar");
+        check(field(field(nativeRow, 2), 1).readTag() == 10, "thumbnail");
+        text(field(nativeRow, 4), "New video");
+        text(field(nativeRow, 5), "1 hour ago");
+        ProtoReader watch = field(field(nativeRow, 6), 48687757);
+        check(watch.readTag() == 10 && watch.readString().equals("abcdefghijk"), "watch endpoint");
+        check(nativeRow.readTag() == (19 << 3 | 2) && nativeRow.readString().equals("id"), "notification id");
+        check(nativeRow.readTag() == (28 << 3) && nativeRow.readInt32() == 0, "unread state");
+        ProtoReader menu = field(field(nativeRow, 11), 66439850);
+        ProtoReader hide = field(field(menu, 1), 66441108);
+        text(field(hide, 1), "Hide");
+        ProtoReader commands = field(field(hide, 3), 174116574);
+        ProtoReader request = field(field(commands, 1), PERFORM_COMMENT_ACTION);
+        check(request.readTag() == 10 && request.readString().equals("action"), "local hide action");
+        field(field(commands, 1), 77297742);
+        item.videoId = ""; item.browseId = "UCabcdefghijklmnopqrstuv";
+        byte[] channelRow = notificationSection(Arrays.asList(item), "No notifications.")
+                .getIcsContent(0).toByteArray();
+        ProtoReader channel = field(new ProtoReader(channelRow, 0, channelRow.length), 65099882);
+        ProtoReader browse = field(field(channel, 6), 48687626);
+        check(browse.readTag() == 18 && browse.readString().equals(item.browseId), "browse endpoint");
+        item.unread = false;
+        byte[] readRow = notificationSection(Arrays.asList(item), "No notifications.")
+                .getIcsContent(0).toByteArray();
+        ProtoReader read = field(new ProtoReader(readRow, 0, readRow.length), 65099882);
+        while (read.hasMore()) {
+            int tag = read.readTag();
+            if (tag == (28 << 3)) {
+                check(read.readInt32() == 1, "read state");
+                break;
+            }
+            read.skip(tag);
+        }
+        item.videoId = "abcdefghijk"; item.commentId = "Ugx123.reply"; item.browseId = "";
+        byte[] commentRow = notificationSection(Arrays.asList(item), "No notifications.")
+                .getIcsContent(0).toByteArray();
+        ProtoReader commentNav = field(field(new ProtoReader(commentRow, 0, commentRow.length), 65099882), 6);
+        ProtoReader command = field(commentNav, 141942083);
+        check(command.readTag() == 10 && command.readString().equals("comment-page"), "comment browse endpoint");
+        for (String message : new String[]{"No notifications.", "Couldn't load notifications."}) {
+            VideoListProto.AccountTabLink empty = notificationSection(Collections.emptyList(), message)
+                    .getIcsContent(0).getAccountLink(0);
+            check(empty.getText(0).getRun(0).getText().equals(message), "empty/error state");
+        }
     }
 }
 """
@@ -126,3 +205,162 @@ with tempfile.TemporaryDirectory() as directory:
                    check=True)
     subprocess.run(["java", "-cp", str(directory), "InboxCheck"], check=True)
 print("Inbox checks passed")
+
+parser_source = (root / "app/src/main/java/com/viitube/proxy/InnertubeEndpoint.java").read_text()
+
+
+def extract_parser(signature):
+    start = parser_source.index(signature)
+    return parser_source[start:parser_source.index("\n    }", start) + len("\n    }")]
+
+
+parser_java = """
+import java.util.*;
+class NotificationParserCheck {
+    static class JSONObject {
+        Map<String, Object> values = new LinkedHashMap<>();
+        JSONObject put(String k, Object v) { values.put(k, v); return this; }
+        Object opt(String k) { return values.get(k); }
+        JSONObject optJSONObject(String k) { Object v = opt(k); return v instanceof JSONObject ? (JSONObject)v : null; }
+        JSONArray optJSONArray(String k) { Object v = opt(k); return v instanceof JSONArray ? (JSONArray)v : null; }
+        String optString(String k, String fallback) { Object v = opt(k); return v instanceof String ? (String)v : fallback; }
+        boolean has(String k) { return values.containsKey(k); }
+        boolean optBoolean(String k, boolean fallback) { Object v = opt(k); return v instanceof Boolean ? (Boolean)v : fallback; }
+        Iterator<String> keys() { return values.keySet().iterator(); }
+    }
+    static class JSONArray {
+        List<Object> values = new ArrayList<>();
+        JSONArray put(Object value) { values.add(value); return this; }
+        int length() { return values.size(); }
+        Object opt(int i) { return values.get(i); }
+        JSONObject optJSONObject(int i) { Object v = opt(i); return v instanceof JSONObject ? (JSONObject)v : null; }
+    }
+    static String absoluteUrl(String url) { return url; }
+""" + "\n".join(extract_parser(s) for s in (
+    "    static final class Notification {",
+    "    private static void collectNotifications(",
+    "    private static String thumbnailUrl(",
+    "    static boolean isValidVideoId(",
+    "    private static String text(",
+    "    private static String runs(",
+)) + """
+    static JSONObject row(String id, String message, JSONObject navigation) {
+        return new JSONObject().put("notificationRenderer", new JSONObject()
+                .put("notificationId", id)
+                .put("shortMessage", new JSONObject().put("simpleText", message))
+                .put("sentTimeText", new JSONObject().put("simpleText", "today"))
+                .put("navigationEndpoint", navigation));
+    }
+    static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+    }
+    public static void main(String[] args) {
+        JSONObject video = new JSONObject().put("watchEndpoint", new JSONObject().put("videoId", "abcdefghijk"));
+        JSONObject channel = new JSONObject().put("browseEndpoint",
+                new JSONObject().put("browseId", "UCabcdefghijklmnopqrstuv"));
+        JSONObject bad = new JSONObject().put("watchEndpoint", new JSONObject().put("videoId", "bad"));
+        JSONObject unread = row("one", "video", video);
+        unread.optJSONObject("notificationRenderer").put("read", false);
+        JSONArray input = new JSONArray().put(unread)
+                .put(row("one", "duplicate", video)).put(row("two", "channel", channel))
+                .put(row("three", "bad id", bad)).put(row("four", "no destination", null));
+        List<Notification> result = new ArrayList<>();
+        collectNotifications(new JSONObject().put("items", input), result, new HashSet<String>());
+        check(result.size() == 4, "deduplicate without dropping non-video notifications");
+        check(result.get(0).videoId.equals("abcdefghijk"), "video destination");
+        check(result.get(0).unread && result.get(1).unread, "unread and omitted false status");
+        check(result.get(1).browseId.equals("UCabcdefghijklmnopqrstuv"), "channel destination");
+        check(result.get(2).videoId.isEmpty() && result.get(3).videoId.isEmpty(), "invalid or absent video");
+        JSONObject videoLink = new JSONObject().put("watchEndpoint", new JSONObject().put("videoId", "abcdefghijk"))
+                .put("commandMetadata", new JSONObject().put("webCommandMetadata",
+                        new JSONObject().put("url", "/watch?v=abcdefghijk&lc=Ugx123.reply")));
+        JSONObject postLink = new JSONObject().put("browseEndpoint",
+                new JSONObject().put("browseId", "FEpost_detail").put("params", "post-params"))
+                .put("commandMetadata", new JSONObject().put("webCommandMetadata",
+                        new JSONObject().put("url", "/post/Ug123?lc=Ugx456")));
+        JSONObject read = row("five", "read", videoLink);
+        read.optJSONObject("notificationRenderer").put("read", true);
+        result.clear();
+        collectNotifications(new JSONArray().put(read).put(row("six", "post", postLink)), result,
+                new HashSet<String>());
+        check(!result.get(0).unread && result.get(0).commentId.equals("Ugx123.reply"), "read video reply");
+        check(result.get(1).commentId.equals("Ugx456") && result.get(1).postParams.equals("post-params"),
+                "post comment destination");
+    }
+}
+"""
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    test = directory / "NotificationParserCheck.java"
+    test.write_text(parser_java)
+    subprocess.run(["javac", "-d", str(directory), str(test)], check=True)
+    subprocess.run(["java", "-cp", str(directory), "NotificationParserCheck"], check=True)
+print("Notification parsing checks passed")
+
+actions_java = """
+package com.viitube.proxy;
+import com.viitube.proxy.proto.*;
+import java.util.*;
+import java.io.IOException;
+class YouTubeAuth {
+    static boolean signed = true;
+    static Set<String> hidden = new HashSet<>();
+    static boolean signedIn() { return signed; }
+    static boolean notificationHidden(String key) { return hidden.contains(key); }
+    static void hideNotification(String key) throws IOException {
+        if (!signed) throw new IOException("signed out");
+        hidden.add(key);
+    }
+}
+class InnertubeEndpoint {
+    static class Notification {
+        String key = "";
+    }
+}
+class AccountActions { static final byte[] DONE = {1}; }
+class NotificationActionsCheck {
+    static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+    }
+    static byte[] body(String token) {
+        ProtoWriter writer = new ProtoWriter();
+        writer.writeString(2, token);
+        return writer.toByteArray();
+    }
+    public static void main(String[] args) throws Exception {
+        InnertubeEndpoint.Notification one = new InnertubeEndpoint.Notification();
+        one.key = "one";
+        InnertubeEndpoint.Notification two = new InnertubeEndpoint.Notification();
+        two.key = "two";
+        List<InnertubeEndpoint.Notification> items = Arrays.asList(one, two);
+        String token = NotificationActions.remember(one.key);
+        check(NotificationActions.answer("comment/perform_comment_action", body("other")) == null,
+                "ordinary comment actions are untouched");
+        check(NotificationActions.answer("comment/perform_comment_action", body(token)) == AccountActions.DONE,
+                "hide handled locally");
+        check(NotificationActions.visible(items).equals(Arrays.asList(two)), "hide persists in saved state");
+        NotificationActions.clear();
+        check(NotificationActions.visible(items).equals(Arrays.asList(two)), "hidden after token reset");
+        try {
+            NotificationActions.answer("comment/perform_comment_action", body(token));
+            throw new AssertionError("expired token accepted");
+        } catch (IOException expected) { }
+        String signedOutToken = NotificationActions.remember(two.key);
+        YouTubeAuth.signed = false;
+        try {
+            NotificationActions.answer("comment/perform_comment_action", body(signedOutToken));
+            throw new AssertionError("signed out action accepted");
+        } catch (IOException expected) { }
+        check(!YouTubeAuth.hidden.contains("two"), "signed out cannot hide");
+    }
+}
+"""
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    test = directory / "NotificationActionsCheck.java"
+    test.write_text(actions_java)
+    subprocess.run(["javac", "-d", str(directory), *(str(p) for p in proto_dir.glob("*.java")),
+                    str(root / "app/src/main/java/com/viitube/proxy/NotificationActions.java"),
+                    str(test)], check=True)
+    subprocess.run(["java", "-cp", str(directory), "com.viitube.proxy.NotificationActionsCheck"], check=True)
+print("Notification action checks passed")

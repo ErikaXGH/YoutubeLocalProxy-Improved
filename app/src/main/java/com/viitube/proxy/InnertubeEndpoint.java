@@ -1912,47 +1912,183 @@ public class InnertubeEndpoint implements Endpoint {
         }
     }
 
-    /**
-     * The signed-in account's notification inbox (the bell of youtube.com), as videos: each
-     * notificationRenderer gives its video, message as the title and the time it was sent.
-     */
-    static List<Video> notifications(Config config) {
-        List<Video> videos = new ArrayList<Video>();
-        if (!YouTubeAuth.signedIn()) return videos;
-        try {
-            JSONObject response = post("notification/get_notification_menu", context(config)
-                    .put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX"), config);
-            collectNotifications(response, videos);
-        } catch (Exception e) {
-            android.util.Log.w("YouTubeAuth", "notifications failed: " + e);
-        }
-        return videos;
+    static final class Notification {
+        String id = "", message = "", time = "", avatar = "", thumbnail = "";
+        String videoId = "", browseId = "", postParams = "", commentId = "";
+        String key = "";
+        boolean unread;
     }
 
-    private static void collectNotifications(Object node, List<Video> out) {
+    static List<Notification> notifications(Config config) throws Exception {
+        List<Notification> notifications = new ArrayList<Notification>();
+        if (!YouTubeAuth.signedIn()) return notifications;
+        JSONObject response = post("notification/get_notification_menu", context(config)
+                .put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX"), config);
+        collectNotifications(response, notifications, new java.util.HashSet<String>());
+        return notifications;
+    }
+
+    private static void collectNotifications(Object node, List<Notification> out, java.util.Set<String> seen) {
+        if (out.size() >= 40) return;
         if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
-            for (int i = 0; i < array.length(); i++) collectNotifications(array.opt(i), out);
+            for (int i = 0; i < array.length() && out.size() < 40; i++)
+                collectNotifications(array.opt(i), out, seen);
             return;
         }
         if (!(node instanceof JSONObject)) return;
         JSONObject object = (JSONObject) node;
         JSONObject renderer = object.optJSONObject("notificationRenderer");
         if (renderer != null) {
-            JSONObject watch = renderer.optJSONObject("navigationEndpoint");
-            watch = watch == null ? null : watch.optJSONObject("watchEndpoint");
-            String id = watch == null ? "" : watch.optString("videoId", "");
-            if (!id.isEmpty()) {
-                Video video = new Video();
-                video.id = id;
-                video.title = text(renderer.optJSONObject("shortMessage"));
-                video.published = text(renderer.optJSONObject("sentTimeText"));
-                out.add(video);
+            Notification item = new Notification();
+            item.id = renderer.optString("notificationId", "");
+            item.unread = !renderer.optBoolean("read", false);
+            item.message = text(renderer.optJSONObject("shortMessage"));
+            item.time = text(renderer.optJSONObject("sentTimeText"));
+            item.avatar = thumbnailUrl(renderer.optJSONObject("thumbnail"));
+            item.thumbnail = thumbnailUrl(renderer.optJSONObject("videoThumbnail"));
+            JSONObject endpoint = renderer.optJSONObject("navigationEndpoint");
+            if (endpoint != null) {
+                JSONObject watch = endpoint.optJSONObject("watchEndpoint");
+                if (watch == null) watch = endpoint.optJSONObject("reelWatchEndpoint");
+                if (watch != null) item.videoId = watch.optString("videoId", "");
+                JSONObject browse = endpoint.optJSONObject("browseEndpoint");
+                if (browse != null) item.browseId = browse.optString("browseId", "");
+                if ("FEpost_detail".equals(item.browseId))
+                    item.postParams = browse.optString("params", "");
+                JSONObject metadata = endpoint.optJSONObject("commandMetadata");
+                JSONObject web = metadata == null ? null : metadata.optJSONObject("webCommandMetadata");
+                String url = web == null ? "" : web.optString("url", "");
+                java.util.regex.Matcher comment = java.util.regex.Pattern
+                        .compile("[?&]lc=([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)?)(?=[&#]|$)").matcher(url);
+                if (comment.find()) item.commentId = comment.group(1);
+                if (!isValidVideoId(item.videoId)) {
+                    java.util.regex.Matcher match = java.util.regex.Pattern
+                            .compile("(?:[?&]v=|/shorts/)([A-Za-z0-9_-]{11})").matcher(url);
+                    item.videoId = match.find() ? match.group(1) : "";
+                }
+                if (item.browseId.isEmpty()) {
+                    java.util.regex.Matcher match = java.util.regex.Pattern
+                            .compile("/channel/(UC[A-Za-z0-9_-]{22})").matcher(url);
+                    if (match.find()) item.browseId = match.group(1);
+                }
             }
+            if (!item.browseId.matches("(UC[A-Za-z0-9_-]{22}|VL[A-Za-z0-9_-]+)")) item.browseId = "";
+            String key = item.id.isEmpty() ? item.message + "|" + item.time : item.id;
+            item.key = key;
+            if (!item.message.isEmpty() && seen.add(key)) out.add(item);
             return;
         }
         java.util.Iterator<String> keys = object.keys();
-        while (keys.hasNext()) collectNotifications(object.opt(keys.next()), out);
+        while (keys.hasNext() && out.size() < 40) collectNotifications(object.opt(keys.next()), out, seen);
+    }
+
+    static final class HighlightedComment {
+        Comment comment;
+        String title = "";
+    }
+
+    static HighlightedComment notificationComment(NotificationCommentPage page, Config config)
+            throws Exception {
+        if (!page.valid()) throw new IOException("Invalid notification comment");
+        HighlightedComment result = new HighlightedComment();
+        JSONObject response;
+        if (!page.videoId.isEmpty()) {
+            response = post("next", new JSONObject()
+                    .put("context", commentRequestContext(config, page.videoId).getJSONObject("context"))
+                    .put("continuation", initialCommentsContinuation(page.videoId, false, page.commentId)), config);
+        } else {
+            response = post("browse", context(config).put("browseId", "FEpost_detail")
+                    .put("params", page.postParams), config);
+            JSONObject post = firstObject(response, "backstagePostRenderer");
+            if (post != null) result.title = text(post.optJSONObject("contentText"));
+        }
+        result.comment = findHighlightedComment(response, page.commentId, page.videoId);
+        if (result.comment == null && !page.postParams.isEmpty()) {
+            String continuation = highlightedPostContinuation(page.postParams, page.commentId);
+            response = post("browse", context(config).put("continuation", continuation), config);
+            result.comment = findHighlightedComment(response, page.commentId, "");
+        }
+        if (result.comment == null) throw new IOException("Highlighted comment was not returned by YouTube");
+        if (!page.videoId.isEmpty()) {
+            try {
+                JSONObject watch = post("next", context(config).put("videoId", page.videoId), config);
+                JSONObject primary = firstObject(watch, "videoPrimaryInfoRenderer");
+                if (primary != null) result.title = text(primary.optJSONObject("title"));
+            } catch (IOException e) {
+                android.util.Log.w("InnertubeEndpoint", "Could not load comment video title", e);
+            } catch (JSONException e) {
+                android.util.Log.w("InnertubeEndpoint", "Could not parse comment video title", e);
+            }
+        }
+        return result;
+    }
+
+    private static Comment findHighlightedComment(JSONObject response, String commentId, String videoId)
+            throws JSONException {
+        LoadedComments loaded = new LoadedComments();
+        addComments(response, loaded, 200);
+        for (Comment comment : loaded.comments) {
+            if (commentId.equals(comment.id)) {
+                comment.videoId = videoId;
+                return comment;
+            }
+        }
+        List<JSONObject> renderers = new ArrayList<JSONObject>();
+        collectObjects(response, "commentRenderer", renderers, 200);
+        collectObjects(response, "commentViewModel", renderers, 200);
+        attachToolbars(response, renderers);
+        for (JSONObject renderer : renderers) {
+            Comment comment = parseComment(renderer);
+            if (commentId.equals(comment.id) && (!comment.text.isEmpty() || !comment.author.isEmpty())) {
+                comment.videoId = videoId;
+                return comment;
+            }
+        }
+        return null;
+    }
+
+    private static String highlightedPostContinuation(String params, String commentId) throws IOException {
+        byte[] decoded;
+        try {
+            decoded = Base64.decode(java.net.URLDecoder.decode(params, "UTF-8"),
+                    Base64.URL_SAFE | Base64.NO_WRAP);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid post context", e);
+        }
+        com.viitube.proxy.proto.ProtoReader outer =
+                new com.viitube.proxy.proto.ProtoReader(decoded, 0, decoded.length);
+        String channel = "", post = "";
+        while (outer.hasMore()) {
+            int tag = outer.readTag();
+            if (tag == (56 << 3 | 2)) {
+                com.viitube.proxy.proto.ProtoReader content = outer.readMessage();
+                while (content.hasMore()) {
+                    int inner = content.readTag();
+                    if (inner == 18) channel = content.readString();
+                    else if (inner == 26) post = content.readString();
+                    else content.skip(inner);
+                }
+            } else outer.skip(tag);
+        }
+        if (!channel.matches("UC[A-Za-z0-9_-]{22}") || !post.matches("[A-Za-z0-9_-]{1,256}"))
+            throw new IOException("Post context is missing its channel or post");
+        ByteArrayOutputStream options = new ByteArrayOutputStream();
+        writeProtoVarintField(options, 6, 0);
+        writeProtoVarintField(options, 15, 2);
+        writeProtoString(options, 16, commentId);
+        writeProtoVarintField(options, 25, 0);
+        writeProtoString(options, 29, post);
+        writeProtoString(options, 30, channel);
+        ByteArrayOutputStream section = new ByteArrayOutputStream();
+        writeProtoMessage(section, 4, options.toByteArray());
+        writeProtoVarintField(section, 7, 0);
+        writeProtoString(section, 8, "comments-section");
+        ByteArrayOutputStream postParams = new ByteArrayOutputStream();
+        writeProtoString(postParams, 2, "posts");
+        writeProtoMessage(postParams, 53, section.toByteArray());
+        return browseContinuation("FEcomment_post_detail_page_web_top_level",
+                Base64.encodeToString(postParams.toByteArray(), Base64.URL_SAFE | Base64.NO_WRAP));
     }
 
     private static final long ACCOUNT_FEED_TTL = 2L * 60 * 1000;
@@ -2157,6 +2293,11 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     private static String initialCommentsContinuation(String videoId, boolean newest) throws IOException {
+        return initialCommentsContinuation(videoId, newest, "");
+    }
+
+    private static String initialCommentsContinuation(String videoId, boolean newest, String commentId)
+            throws IOException {
         ByteArrayOutputStream commentsRequest = new ByteArrayOutputStream();
 
         ByteArrayOutputStream videoMessage = new ByteArrayOutputStream();
@@ -2169,6 +2310,7 @@ public class InnertubeEndpoint implements Endpoint {
         // Field 6 is the order: 0 top comments, 1 newest first.
         if (newest) writeProtoVarintField(commentsData, 6, 1);
         writeProtoVarintField(commentsData, 15, 2);
+        if (!commentId.isEmpty()) writeProtoString(commentsData, 16, commentId);
 
         ByteArrayOutputStream commentsSection = new ByteArrayOutputStream();
         writeProtoMessage(commentsSection, 4, commentsData.toByteArray());

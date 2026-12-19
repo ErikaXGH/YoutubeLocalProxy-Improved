@@ -112,6 +112,8 @@ public class YoutubeiEndpoint implements Endpoint {
             // A /youtubei/v1 endpoint this proxy does not serve (liking, subscribing, uploading).
             // An empty message leaves that part of the screen empty; a 404 or a 400 shows an error.
             String path = session.getUri().substring(session.getUri().indexOf("/v1/") + 4);
+            byte[] notificationAction = NotificationActions.answer(path, body);
+            if (notificationAction != null) return protobuf(notificationAction);
             byte[] commentAction = CommentActions.answer(path, body, config);
             if (commentAction != null) return protobuf(commentAction);
             // The apps drop a zero-length answer without calling back (the like button would never
@@ -751,6 +753,21 @@ public class YoutubeiEndpoint implements Endpoint {
             return browseContinuation(request.getContinuation(), config, context);
         }
         if (id.startsWith(ReplyPage.PREFIX)) return repliesPage(id, 0, config);
+        if (id.startsWith(NotificationCommentPage.PREFIX)) {
+            NotificationCommentPage page = NotificationCommentPage.parse(id);
+            try {
+                InnertubeEndpoint.HighlightedComment result = InnertubeEndpoint.notificationComment(page, config);
+                List<InnertubeEndpoint.Comment> one = new ArrayList<InnertubeEndpoint.Comment>();
+                one.add(result.comment);
+                resolveCommentNames(one, config);
+                if (!page.videoId.isEmpty()) InnertubeEndpoint.completeCommentCreatorAvatars(page.videoId, one);
+                return protobuf(YoutubeiResponses.highlightedCommentPage(result.comment, result.title,
+                        System.currentTimeMillis()));
+            } catch (Exception error) {
+                android.util.Log.w(TAG, "Could not load notification comment", error);
+                return protobuf(YoutubeiResponses.highlightedCommentUnavailable());
+            }
+        }
         if (id.isEmpty()) id = "FEwhat_to_watch";
         long now = System.currentTimeMillis();
         android.util.Log.i(TAG, "browse " + id + " (app " + version + ", " + gl + ")");
@@ -911,14 +928,28 @@ public class YoutubeiEndpoint implements Endpoint {
                     feedCards, feedCards ? feedAvatars(videos, config) : NO_AVATARS));
         }
         if (id.equals("FEproxy_inbox") && version >= 14) {
-            return protobuf(YoutubeiResponses.inbox());
+            if (!YouTubeAuth.signedIn()) return protobuf(YoutubeiResponses.notificationsSignIn());
+            try {
+                return protobuf(YoutubeiResponses.inbox(NotificationActions.visible(InnertubeEndpoint.notifications(config)),
+                        "No notifications."));
+            } catch (Exception error) {
+                android.util.Log.w(TAG, "Could not load notifications", error);
+                return protobuf(YoutubeiResponses.inbox(
+                        java.util.Collections.<InnertubeEndpoint.Notification>emptyList(),
+                        "Couldn't load notifications."));
+            }
         }
         if (id.startsWith("FEnotifications_inbox")) {
             if (!YouTubeAuth.signedIn()) return protobuf(YoutubeiResponses.notificationsSignIn());
-            // The account's video notifications, also reached from the 10.x Account tab.
-            List<InnertubeEndpoint.Video> videos = InnertubeEndpoint.notifications(config);
-            return protobuf(YoutubeiResponses.videoList(id, YoutubeiResponses.tr("Notifications"), videos, now,
-                    false, NO_AVATARS));
+            try {
+                return protobuf(YoutubeiResponses.notificationList(NotificationActions.visible(InnertubeEndpoint.notifications(config)),
+                        "No notifications."));
+            } catch (Exception error) {
+                android.util.Log.w(TAG, "Could not load notifications", error);
+                return protobuf(YoutubeiResponses.notificationList(
+                        java.util.Collections.<InnertubeEndpoint.Notification>emptyList(),
+                        "Couldn't load notifications."));
+            }
         }
         if (id.equals(YoutubeiResponses.ALL_CHANNELS) && YouTubeAuth.signedIn()) {
             // "ALL" of the Subscriptions bar: every subscribed channel.
