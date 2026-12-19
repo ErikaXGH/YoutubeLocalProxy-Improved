@@ -95,11 +95,10 @@ class Comments2019Check {
     "    private static byte[] shareMenu(",
     "    private static byte[] commentMenu(",
     "    private static byte[] stringField(",
-    "    private static VideoListProto.AuthorData browseAuthor(",
     "    private static byte[] postMenu(",
     "    private static VideoListProto.TextRuns postRuns(",
     "    private static VideoListProto.CommunityPostThreadRenderer communityPost(",
-    "    private static VideoListProto.CompactVideoRenderer communityVideo(",
+    "    private static byte[] communityVideo(",
     "    private static byte[] postActionButtons(",
     "    private static AndroidFullNextProto.ButtonEndpoint nativeShareEndpoint(",
     "    private static byte[] actionButtons(",
@@ -226,22 +225,24 @@ class Comments2019Check {
         post.video = new InnertubeEndpoint.Video();
         post.text = "";
         postRenderer = field(field(reader(communityPost(post).toByteArray()), 1), 62285947);
-        ProtoReader video = field(field(postRenderer, 24), 50630979);
+        ProtoReader video = field(field(postRenderer, 24), 50577878);
         check(string(video, 1).equals(post.video.id), "native video attachment id");
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
         check(string(field(field(video, 2), 1), 1).equals(post.video.thumbnail), "video thumbnail");
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
         check(string(field(field(video, 3), 1), 1).equals(post.video.title), "video title");
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
-        check(string(field(field(video, 4), 1), 1).equals(post.video.channel), "video author");
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
-        check(string(field(field(video, 6), 1), 1).equals(post.video.views), "video views");
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
+        check(string(field(field(video, 18), 1), 1).equals(post.video.channel), "video author");
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
+        check(string(field(field(video, 26), 1), 1).equals(post.video.views), "video views");
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
+        check(string(field(field(video, 6), 1), 1).equals(post.video.published), "video age");
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
         check(string(field(field(video, 7), 1), 1).equals("4:09"), "video duration");
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
-        check(string(field(field(video, 8), 48687757), 1).equals(post.video.id), "video watch navigation");
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
+        check(string(field(field(video, 9), 48687757), 1).equals(post.video.id), "video watch navigation");
         post.video.thumbnail = "";
-        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50630979);
+        video = field(field(field(field(reader(communityPost(post).toByteArray()), 1), 62285947), 24), 50577878);
         check(string(field(field(video, 2), 1), 1).contains(post.video.id), "fallback video thumbnail");
         post.video = null;
         post.poll = new DummyPoll();

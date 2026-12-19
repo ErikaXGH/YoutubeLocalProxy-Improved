@@ -1689,7 +1689,7 @@ final class YoutubeiResponses {
             renderer.setPoll(true);
             renderer.addRawField(24, rawField(99391126, post.poll.renderer()));
         } else if (post.video != null) {
-            renderer.addRawField(24, rawField(50630979, communityVideo(post.video).toByteArray()));
+            renderer.addRawField(24, rawField(50577878, communityVideo(post.video)));
         } else if (!post.image.isEmpty()) {
             VideoListProto.CommunityPostRenderer.Attachment.Image image =
                     new VideoListProto.CommunityPostRenderer.Attachment.Image()
@@ -1710,21 +1710,21 @@ final class YoutubeiResponses {
                 new VideoListProto.CommunityPostThreadRenderer.PostWrapper().setPost(renderer));
     }
 
-    private static VideoListProto.CompactVideoRenderer communityVideo(InnertubeEndpoint.Video video) {
-        VideoListProto.AuthorData author = browseAuthor(video.channel, video.channelId);
+    private static byte[] communityVideo(InnertubeEndpoint.Video video) {
+        // videoRenderer (50577878) selects the full-size post attachment; compactVideoRenderer
+        // uses the side-by-side layout instead. Its metadata and navigation use different fields.
+        com.viitube.proxy.proto.ProtoWriter card = new com.viitube.proxy.proto.ProtoWriter();
         String thumbnail = video.thumbnail.isEmpty() ? hqThumbnail(video.id) : video.thumbnail;
-        return new VideoListProto.CompactVideoRenderer()
-                .setVideoId(video.id)
-                .setThumblist(browseThumbnails(thumbnail, 480, 360))
-                .setTitleData(browseRuns(video.title))
-                .setShortAuthorData(author)
-                .setLongAuthorData(author)
-                .setPublishedTimeText(browseRuns(relativeTime(video.published, System.currentTimeMillis())))
-                .setViewCountText(browseRuns(video.views))
-                .setShortViewCounts(browseRuns(video.views))
-                .setLengthText(browseRuns(lengthText(video.duration)))
-                .setNavData(new VideoListProto.NavigationData().setNavProperties(
-                        new VideoListProto.NavigationData.NavData().setNavId(video.id)));
+        card.writeString(1, video.id);
+        card.writeMessage(2, browseThumbnails(thumbnail, 480, 360));
+        card.writeMessage(3, browseRuns(video.title));
+        card.writeMessage(6, browseRuns(relativeTime(video.published, System.currentTimeMillis())));
+        card.writeMessage(7, browseRuns(lengthText(video.duration)));
+        card.writeMessage(9, new VideoListProto.NavigationData().setNavProperties(
+                new VideoListProto.NavigationData.NavData().setNavId(video.id)));
+        card.writeMessage(18, browseRuns(video.channel));
+        card.writeMessage(26, browseRuns(video.views));
+        return card.toByteArray();
     }
 
     // A post's row of the comment view (12.45.56): commentRenderer acey field 10 = union acec
